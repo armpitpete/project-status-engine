@@ -59,7 +59,9 @@ def main() -> int:
     parser.add_argument("url", nargs="?", default=DEFAULT_URL)
     args = parser.parse_args()
     status, location = verify(args.url)
-    suffix = f" redirect={location}" if location else ""
+    # Do not write signed Access redirect query strings to public Actions logs.
+    redirect_host = urllib.parse.urlsplit(location).netloc if location else ""
+    suffix = f" redirect_host={redirect_host}" if redirect_host else ""
     print(f"Anonymous private-dashboard request blocked: status={status}{suffix}")
     return 0
 

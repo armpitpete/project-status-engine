@@ -231,7 +231,7 @@ class DualViewTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "status.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn('STATUS_MAX_REPOS: "100"', workflow)
+        self.assertIn('STATUS_MAX_REPOS: "200"', workflow)
         self.assertIn("PRIVATE_STATUS_OUT_DIR: private-build", workflow)
         self.assertIn("path: public", workflow)
         self.assertNotIn("path: private-build", workflow)

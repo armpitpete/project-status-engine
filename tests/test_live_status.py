@@ -205,37 +205,39 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(query["visibility"], "all")
         self.assertEqual(query["affiliation"], "owner")
 
-    def test_repository_discovery_uses_bounded_pagination(self):
+    def _paged_inventory(self, total, cap):
         original_safe_get = engine.safe_get
         original_max = engine.MAX_REPOS
         calls = []
-
         def fake_get(path, query):
             calls.append(dict(query))
-            page = query["page"]
-            count = query["per_page"]
-            if page == 1:
-                return [
-                    {"full_name": f"owner/repo-{index}"}
-                    for index in range(count)
-                ], None
+            offset = (query["page"] - 1) * query["per_page"]
             return [
-                {"full_name": f"owner/repo-{100 + index}"}
-                for index in range(count)
+                {"full_name": f"owner/repo-{index}"}
+                for index in range(offset, min(offset + query["per_page"], total))
             ], None
-
         try:
             engine.safe_get = fake_get
-            engine.MAX_REPOS = 120
+            engine.MAX_REPOS = cap
             repositories, error = engine.discover_repositories()
         finally:
             engine.safe_get = original_safe_get
             engine.MAX_REPOS = original_max
+        return repositories, error, calls
 
+    def test_repository_discovery_uses_bounded_pagination(self):
+        repositories, error, calls = self._paged_inventory(118, 200)
         self.assertIsNone(error)
-        self.assertEqual(len(repositories), 120)
+        self.assertEqual(len(repositories), 118)
+        self.assertEqual(len({r["full_name"] for r in repositories}), 118)
         self.assertEqual([call["page"] for call in calls], [1, 2])
-        self.assertEqual([call["per_page"] for call in calls], [100, 20])
+        self.assertEqual([call["per_page"] for call in calls], [100, 100])
+
+    def test_partial_inventory_is_explicit_at_non_multiple_bound(self):
+        repositories, error, calls = self._paged_inventory(150, 120)
+        self.assertIn("configured limit", error)
+        self.assertEqual([r["full_name"] for r in repositories], [f"owner/repo-{i}" for i in range(120)])
+        self.assertEqual([call["per_page"] for call in calls], [100, 100])
 
 
 if __name__ == "__main__":

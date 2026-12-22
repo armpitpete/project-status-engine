@@ -62,7 +62,7 @@ jobs:
           PROJECT_STATUS_TOKEN: ${{ secrets.PROJECT_STATUS_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STATUS_OWNER: armpitpete
-          STATUS_MAX_REPOS: "100"
+          STATUS_MAX_REPOS: "200"
           STATUS_MAX_ITEMS: "8"
           STATUS_PROJECT_LIMIT: "5"
           STATUS_ACTIVITY_WINDOW_DAYS: "30"
@@ -73,8 +73,21 @@ jobs:
           INTERNAL_STATUS_OUT_DIR: internal-build
         run: python scripts/generate_status.py
 
+      - name: Render optional pinned private portfolio
+        env:
+          OWNER_PORTFOLIO_RENDERER_SPEC: ${{ secrets.OWNER_PORTFOLIO_RENDERER_SPEC }}
+          PROJECT_STATUS_TOKEN: ${{ secrets.PROJECT_STATUS_TOKEN }}
+        run: python scripts/render_owner_portfolio.py
+
       - name: Validate generated outputs and privacy boundaries
         run: python scripts/validate_generated_outputs.py
+
+      - name: Check private portfolio route before deployment
+        if: github.event_name != 'pull_request' && vars.PRIVATE_STATUS_DEPLOY_ENABLED == 'true'
+        run: |
+          if test -s private-build/atlas.html; then
+            python scripts/verify_private_access.py https://command.vaelinya.uk/private/project-status-engine/atlas.html
+          fi
 
       - name: Prepare dedicated private deployment credential
         if: github.event_name != 'pull_request' && vars.PRIVATE_STATUS_DEPLOY_ENABLED == 'true'
@@ -102,7 +115,11 @@ jobs:
 
       - name: Verify anonymous access remains blocked
         if: github.event_name != 'pull_request' && vars.PRIVATE_STATUS_DEPLOY_ENABLED == 'true'
-        run: python scripts/verify_private_access.py https://command.vaelinya.uk/private/project-status-engine/
+        run: |
+          python scripts/verify_private_access.py https://command.vaelinya.uk/private/project-status-engine/
+          if test -s private-build/atlas.html; then
+            python scripts/verify_private_access.py https://command.vaelinya.uk/private/project-status-engine/atlas.html
+          fi
 
       - name: Clean private deployment credential
         if: always() && vars.PRIVATE_STATUS_DEPLOY_ENABLED == 'true'

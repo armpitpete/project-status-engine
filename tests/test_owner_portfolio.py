@@ -1,0 +1,92 @@
+import base64
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import render_owner_portfolio as subject
+
+SOURCE = b'print("synthetic fixture only")\n'
+def dataset():
+    return {"schema_version": 1, "view": "internal-owner-completion", "owner": "owner",
+            "generated_at": "2026-01-01T00:00:00Z", "scan_state": "complete",
+            "repositories": [{"name":"fixture", "full_name":"owner/fixture", "private":True,
+                              "url":"https://github.com/owner/fixture",
+                              "completion":{"state":"valid", "overall_enabled":False,
+                              "overall_percentage":None, "stages":[{"label":"Stage", "completed":1, "total":2, "percentage":50.0}]}}]}
+def spec():
+    return {"repository":"owner/fixture", "ref":"1"*40, "sha256":hashlib.sha256(SOURCE).hexdigest(), "path":"dashboard/renderer.py"}
+
+class OwnerPortfolioTests(unittest.TestCase):
+    def test_config_requires_private_repository_and_pinned_identity(self):
+        d=dataset()
+        self.assertEqual(subject.parse_spec(json.dumps(spec()),d),spec())
+        d["repositories"][0]["private"]=False
+        with self.assertRaises(subject.PortfolioError):
+            subject.parse_spec(json.dumps(spec()),d)
+        d=dataset()
+        for field,value in [("ref","main"),("path","../renderer.py"),("repository","outside/fixture"),("sha256","x")]:
+            s=spec();s[field]=value
+            with self.assertRaises(subject.PortfolioError):
+                subject.parse_spec(json.dumps(s),d)
+        d["view"]="public"
+        with self.assertRaises(subject.PortfolioError):
+            subject.parse_spec(json.dumps(spec()),d)
+
+    def test_existing_read_token_is_required_and_no_redirect(self):
+        with self.assertRaises(subject.PortfolioError):
+            subject.fetch_pinned_source(spec(),"")
+        self.assertIsNone(subject.NoRedirect().redirect_request())
+
+    def test_fetched_source_must_match_pin(self):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"type":"file","encoding":"base64","content":base64.b64encode(SOURCE).decode()}).encode()
+        opener = MagicMock()
+        opener.open.return_value = response
+        with patch.object(subject.urllib.request, "build_opener", return_value=opener):
+            self.assertEqual(subject.fetch_pinned_source(spec(),"test-token"), SOURCE)
+            config=spec();config["sha256"]="0"*64
+            with self.assertRaisesRegex(subject.PortfolioError,"digest mismatch"):
+                subject.fetch_pinned_source(config,"test-token")
+
+    def test_output_validated_count_and_exact_stage_data(self):
+        d=dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            out=Path(tmp)/"atlas.html"
+            out.write_text("const snapshot="+json.dumps(d)+";\n")
+            subject.verify_output(out,d)
+            wrong=dataset();wrong["repositories"][0]["completion"]["stages"][0]["completed"]=2
+            out.write_text("const snapshot="+json.dumps(wrong)+";\n")
+            with self.assertRaises(subject.PortfolioError):subject.verify_output(out,d)
+
+    def test_disabled_does_not_fetch_and_never_allows_public_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);public=root/"public";private=root/"private-build"
+            public.mkdir();private.mkdir()
+            with patch.object(subject,"PUBLIC_DIR",public), patch.object(subject,"PRIVATE_DIR",private), patch.object(subject,"fetch_pinned_source") as fetch:
+                (private/"atlas.html").write_text("stale")
+                self.assertFalse(subject.build("",""))
+                self.assertFalse((private/"atlas.html").exists())
+                fetch.assert_not_called()
+                (public/"atlas.html").write_text("bad")
+                with self.assertRaises(subject.PortfolioError):subject.build("","")
+
+    def test_workflow_preflight_and_postcheck_and_public_upload(self):
+        workflow=(SCRIPTS.parent/".github/workflows/status.yml").read_text()
+        pre=workflow.index("Check private portfolio route before deployment")
+        deploy=workflow.index("Deploy private owner dashboard to pinned Oracle target")
+        after=workflow.index("Verify anonymous access remains blocked")
+        self.assertLess(pre,deploy);self.assertLess(deploy,after)
+        self.assertEqual(workflow.count("https://command.vaelinya.uk/private/project-status-engine/atlas.html"),2)
+        self.assertIn("path: public",workflow)
+        self.assertNotIn("path: private-build",workflow)
+        self.assertIn("OWNER_PORTFOLIO_RENDERER_SPEC: ${{ secrets.OWNER_PORTFOLIO_RENDERER_SPEC }}",workflow)
+
+if __name__ == "__main__":
+    unittest.main()

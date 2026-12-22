@@ -212,8 +212,10 @@ def discover_repositories() -> tuple[list[dict[str, Any]], str | None]:
     path, base_query = discovery_request()
     repositories: list[dict[str, Any]] = []
     page = 1
+    # GitHub computes the page offset using per_page. Keep it constant,
+    # even if the last accepted page crosses the configured bound.
+    per_page = min(100, MAX_REPOS)
     while len(repositories) < MAX_REPOS:
-        per_page = min(100, MAX_REPOS - len(repositories))
         query = {**base_query, "per_page": per_page, "page": page}
         payload, error = safe_get(path, query)
         if error:
@@ -223,9 +225,13 @@ def discover_repositories() -> tuple[list[dict[str, Any]], str | None]:
             return repositories, "GitHub repository discovery returned a non-list payload."
         repositories.extend(payload)
         if len(payload) < per_page:
+            if len(repositories) <= MAX_REPOS:
+                return repositories, None
             break
         page += 1
-    return repositories[:MAX_REPOS], None
+    # A full final page or a truncated page cannot prove the portfolio ended.
+    return repositories[:MAX_REPOS], "Repository scan reached its configured limit; inventory may be incomplete."
+
 
 
 def status_labels(item: dict[str, Any]) -> list[str]:
