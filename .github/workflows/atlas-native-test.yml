@@ -6,6 +6,8 @@ on:
       - atlas-native-test-20261222
     paths:
       - '.github/workflows/atlas-native-test.yml'
+      - 'scripts/render_owner_portfolio.py'
+      - 'tests/test_owner_portfolio.py'
 
 permissions:
   contents: read

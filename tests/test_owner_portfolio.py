@@ -108,6 +108,34 @@ class OwnerPortfolioTests(unittest.TestCase):
                 subject.run_private_renderer(Path("renderer.py"), Path("output.html"), "/tmp")
             self.assertNotIn("unrecognised private details", str(ctx.exception))
 
+    def test_link_targets_actual_owner_menu_not_project_filters(self):
+        from test_dual_status import project, NOW
+        import dual_status as dual
+        source = dual.build_private_data([project("fixture", 1, private=True)], [], NOW)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(dual, "PRIVATE_OUT_DIR", root):
+                dual.write_private_outputs(source)
+            for filename in subject.PRIVATE_NAV:
+                original = (root / filename).read_text(encoding="utf-8")
+                linked = subject.add_owner_nav_link(original)
+                self.assertEqual(linked.count(subject.NAV_LINK), 1)
+                self.assertEqual(linked.replace(subject.NAV_LINK, "", 1), original)
+                owner_menu = linked.split("aria-label='Owner dashboard'>", 1)[1].split("</nav>", 1)[0]
+                self.assertIn(subject.NAV_LINK, owner_menu)
+                if filename == "projects.html":
+                    filters = linked.split("aria-label='Project filters'>", 1)[1].split("</nav>", 1)[0]
+                    self.assertNotIn(subject.NAV_LINK, filters)
+                    self.assertEqual(original.count("</nav>"), 2)
+
+    def test_owner_navigation_fails_closed_when_missing_or_ambiguous(self):
+        marker = "<nav class='site-nav' aria-label='Owner dashboard'>"
+        for text in ("<nav>filters</nav>", marker + "no closing tag", marker + marker + "</nav></nav>",
+                     marker + subject.NAV_LINK + "</nav>"):
+            with self.subTest(text=text):
+                with self.assertRaises(subject.PortfolioError):
+                    subject.add_owner_nav_link(text)
+
     def test_workflow_preflight_and_postcheck_and_public_upload(self):
         workflow=(SCRIPTS.parent/".github/workflows/status.yml").read_text()
         pre=workflow.index("Check private portfolio route before deployment")

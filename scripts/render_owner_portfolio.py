@@ -159,6 +159,17 @@ def run_private_renderer(renderer, output, directory):
         raise PortfolioError(f"Private renderer execution failed (exit {exc.returncode}; category: {category})") from None
 
 
+def add_owner_nav_link(text):
+    marker = "<nav class='site-nav' aria-label='Owner dashboard'>"
+    if text.count(marker) != 1:
+        raise PortfolioError("Private owner navigation missing or ambiguous")
+    before, _, remainder = text.partition(marker)
+    links, closing, after = remainder.partition("</nav>")
+    if not closing or "<nav" in links or "href='atlas.html'" in links:
+        raise PortfolioError("Private owner navigation structure changed")
+    return before + marker + links + NAV_LINK + closing + after
+
+
 def build(spec_text, token):
     if (PUBLIC_DIR / ROUTE).exists():
         raise PortfolioError("Private portfolio route found in public output")
@@ -178,12 +189,14 @@ def build(spec_text, token):
             run_private_renderer(renderer, out, directory)
             verify_output(out, data)
             (PRIVATE_DIR / ROUTE).write_bytes(out.read_bytes())
+        # Validate every owner navigation before writing any link. The Projects
+        # page also contains a separate Project filters navigation.
+        pages = {}
         for filename in PRIVATE_NAV:
             path = PRIVATE_DIR / filename
-            text = path.read_text(encoding="utf-8")
-            if text.count("</nav>") != 1:
-                raise PortfolioError("Private navigation structure changed")
-            path.write_text(text.replace("</nav>", NAV_LINK + "</nav>", 1), encoding="utf-8")
+            pages[path] = add_owner_nav_link(path.read_text(encoding="utf-8"))
+        for path, text in pages.items():
+            path.write_text(text, encoding="utf-8")
         return True
     except PortfolioError:
         raise
