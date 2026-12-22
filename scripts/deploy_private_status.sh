@@ -74,4 +74,11 @@ rsync \
 ssh "${SSH_OPTIONS[@]}" "$REMOTE" \
   "test -s '${PRIVATE_STATUS_DEPLOY_TARGET}index.html' && test -s '${PRIVATE_STATUS_DEPLOY_TARGET}status.json' && grep -q '\"view\": \"private\"' '${PRIVATE_STATUS_DEPLOY_TARGET}status.json'"
 
+if [[ -s "$SOURCE_DIR/atlas.html" ]]; then
+  atlas_sha="$(sha256sum "$SOURCE_DIR/atlas.html" | cut -d ' ' -f 1)"
+  [[ "$atlas_sha" =~ ^[a-f0-9]{64}$ ]]
+  ssh "${SSH_OPTIONS[@]}" "$REMOTE" \
+    "printf '%s  %s\n' '$atlas_sha' '${PRIVATE_STATUS_DEPLOY_TARGET}atlas.html' | sha256sum --check --status"
+fi
+
 echo "Private project-status dashboard deployed and verified on the pinned SSH target."

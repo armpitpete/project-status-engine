@@ -89,6 +89,7 @@ def validate_required_files() -> None:
     internal = INTERNAL_DIR / "completion-status.json"
     require(internal.is_file() and internal.stat().st_size > 0, "missing internal completion output")
     for forbidden in (
+        PUBLIC_DIR / "atlas.html",
         PUBLIC_DIR / "private-build",
         PUBLIC_DIR / "private",
         PUBLIC_DIR / "internal-build",
@@ -251,6 +252,11 @@ def validate_private_navigation() -> None:
         require("aria-label='Owner dashboard'" in text, f"private navigation missing: {filename}")
         require("Skip to content" in text, f"skip link missing: {filename}")
         require(label in text, f"page label missing: {filename}")
+    portfolio = PRIVATE_DIR / "atlas.html"
+    if portfolio.exists():
+        require(portfolio.is_file() and portfolio.stat().st_size > 0, "empty private portfolio route")
+        for filename in expected:
+            require("href='atlas.html'" in (PRIVATE_DIR / filename).read_text(encoding="utf-8"), "private portfolio link missing")
     overview = (PRIVATE_DIR / "index.html").read_text(encoding="utf-8")
     require("Exception evidence details" not in overview, "full exception detail remains on compact overview")
     require("Open the complete exception queue" in overview, "exception detail link missing from overview")
