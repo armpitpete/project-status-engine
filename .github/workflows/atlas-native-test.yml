@@ -75,14 +75,26 @@ jobs:
             exit 1
           fi
           python - <<'PY'
-          import json
+          import json, sys
           from pathlib import Path
+          sys.path.insert(0, "scripts")
+          import live_status as core
           data = json.loads(Path("internal-build/completion-status.json").read_text())
-          if data.get("scan_state") != "complete":
-              raise SystemExit("Private scan was incomplete; details withheld")
-          if data.get("repository_count") != len(data.get("repositories", [])):
+          if data.get("scan_state") not in {"complete", "partial"}:
+              raise SystemExit("Unrecognised scan state")
+          observed = {r["full_name"] for r in data.get("repositories", [])}
+          if data.get("repository_count") != len(observed) or data.get("source_repository_count") != len(observed):
               raise SystemExit("Repository counts do not match")
-          print("Complete owner scan; repository count:", data["repository_count"])
+          # Distinguish discovery completeness from invalid or inaccessible individual
+          # record details. The renderer must retain the source's actual scan state.
+          inventory, error = core.discover_repositories()
+          if error:
+              raise SystemExit("Inventory discovery incomplete; details withheld")
+          expected = {r["full_name"] for r in inventory if not r.get("archived") and not r.get("fork") and r.get("full_name")}
+          if expected != observed:
+              raise SystemExit("Owner inventory changed or incomplete; details withheld")
+          print("Verified repository inventory count:", len(observed))
+          print("Record scan state:", data["scan_state"], "; record errors:", len(data.get("errors", [])))
           PY
 
       - name: Verify pinned renderer against real owner dataset
