@@ -1,6 +1,8 @@
 import base64
 import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 import sys
 import tempfile
@@ -76,6 +78,35 @@ class OwnerPortfolioTests(unittest.TestCase):
                 fetch.assert_not_called()
                 (public/"atlas.html").write_text("bad")
                 with self.assertRaises(subject.PortfolioError):subject.build("","")
+
+    def test_renderer_environment_preserves_only_trusted_runtime_lib(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "python"
+            runtime_lib = base / "lib"
+            runtime_lib.mkdir(parents=True)
+            with patch.object(subject.sys, "base_prefix", str(base)), patch.dict(
+                os.environ, {"LD_LIBRARY_PATH": "/untrusted:" + str(runtime_lib), "PROJECT_STATUS_TOKEN": "secret", "PYTHONPATH": "/untrusted"}, clear=True
+            ):
+                self.assertEqual(subject.renderer_environment(tmp), {"PATH": os.defpath, "HOME": tmp, "LD_LIBRARY_PATH": str(runtime_lib.resolve())})
+            with patch.object(subject.sys, "base_prefix", str(base)), patch.dict(
+                os.environ, {"LD_LIBRARY_PATH": "/untrusted", "PROJECT_STATUS_TOKEN": "secret"}, clear=True
+            ):
+                self.assertEqual(subject.renderer_environment(tmp), {"PATH": os.defpath, "HOME": tmp})
+
+    def test_renderer_preflight_distinguishes_runtime_from_data_failure(self):
+        with patch.object(subject.subprocess, "run", side_effect=subprocess.CalledProcessError(127, ["python"], stderr=b"private data")):
+            with self.assertRaisesRegex(subject.PortfolioError, "Python startup failed .*127"):
+                subject.run_private_renderer(Path("renderer.py"), Path("output.html"), "/tmp")
+
+        with patch.object(subject.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(1, ["python"], stderr=b"private data\nValueError: Invalid or duplicate repository identity\n")]):
+            with self.assertRaisesRegex(subject.PortfolioError, "category: repository identity") as ctx:
+                subject.run_private_renderer(Path("renderer.py"), Path("output.html"), "/tmp")
+            self.assertNotIn("private data", str(ctx.exception))
+
+        with patch.object(subject.subprocess, "run", side_effect=[None, subprocess.CalledProcessError(1, ["python"], stderr=b"unrecognised private details")]):
+            with self.assertRaisesRegex(subject.PortfolioError, "category: unclassified") as ctx:
+                subject.run_private_renderer(Path("renderer.py"), Path("output.html"), "/tmp")
+            self.assertNotIn("unrecognised private details", str(ctx.exception))
 
     def test_workflow_preflight_and_postcheck_and_public_upload(self):
         workflow=(SCRIPTS.parent/".github/workflows/status.yml").read_text()

@@ -106,6 +106,59 @@ def verify_output(path, data):
         raise PortfolioError("Private output differs from the trusted owner dataset") from None
 
 
+def renderer_environment(directory):
+    """Keep just the setup-python runtime library directory, not inherited credentials."""
+    env = {"PATH": os.defpath, "HOME": directory}
+    runtime_lib = (Path(sys.base_prefix) / "lib").resolve()
+    # setup-python exports LD_LIBRARY_PATH on the owned Linux runner. Its Python
+    # may need the corresponding shared lib even when started with -I.
+    # Never pass arbitrary inherited library directories or any other env key.
+    entries = os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+    if runtime_lib.is_dir() and any(
+        Path(entry).is_absolute() and Path(entry).resolve() == runtime_lib
+        for entry in entries if entry
+    ):
+        env["LD_LIBRARY_PATH"] = str(runtime_lib)
+    return env
+
+
+def run_private_renderer(renderer, output, directory):
+    env = renderer_environment(directory)
+    try:
+        subprocess.run(
+            [sys.executable, "-I", "-c", "import json; print('runtime-ready')"],
+            env=env, cwd=directory, capture_output=True, timeout=10, check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise PortfolioError(f"Isolated renderer Python startup failed (exit {exc.returncode})") from None
+    except subprocess.TimeoutExpired:
+        raise PortfolioError("Isolated renderer Python startup timed out") from None
+    try:
+        subprocess.run(
+            [sys.executable, "-I", str(renderer), str(INTERNAL_FILE), str(output)],
+            env=env, cwd=directory, capture_output=True, timeout=30, check=True,
+        )
+    except subprocess.TimeoutExpired:
+        raise PortfolioError("Private renderer exceeded its time limit") from None
+    except subprocess.CalledProcessError as exc:
+        # Public Actions logs must not print child stderr, private paths or data.
+        # Recognise only fixed, non-sensitive exception text from the pinned renderer.
+        known = {
+            "Expected owner-only completion dataset v1; public and redacted views are refused": "input schema/owner",
+            "Repository count mismatch": "repository count",
+            "Invalid or duplicate repository identity": "repository identity",
+            "Invalid completion state": "completion state",
+            "Valid progress has no stages": "missing stages",
+            "Invalid stage count": "stage count",
+            "Invalid overall count": "overall count",
+            "Refusing a public output path": "output path",
+        }
+        stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        last = stderr.rstrip().splitlines()[-1:]
+        category = next((label for reason, label in known.items() if last == ["ValueError: " + reason]), "unclassified")
+        raise PortfolioError(f"Private renderer execution failed (exit {exc.returncode}; category: {category})") from None
+
+
 def build(spec_text, token):
     if (PUBLIC_DIR / ROUTE).exists():
         raise PortfolioError("Private portfolio route found in public output")
@@ -122,7 +175,7 @@ def build(spec_text, token):
             renderer, out = tmp / "renderer.py", tmp / ROUTE
             renderer.write_bytes(source)
             # Source is exact-digest pinned. Do not pass tokens or deployment credentials.
-            subprocess.run([sys.executable, "-I", str(renderer), str(INTERNAL_FILE), str(out)], env={"PATH": os.defpath, "HOME": directory}, cwd=directory, capture_output=True, timeout=30, check=True)
+            run_private_renderer(renderer, out, directory)
             verify_output(out, data)
             (PRIVATE_DIR / ROUTE).write_bytes(out.read_bytes())
         for filename in PRIVATE_NAV:
