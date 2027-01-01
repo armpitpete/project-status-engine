@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import MagicMock, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
@@ -135,6 +136,85 @@ class OwnerPortfolioTests(unittest.TestCase):
             with self.subTest(text=text):
                 with self.assertRaises(subject.PortfolioError):
                     subject.add_owner_nav_link(text)
+
+
+    def test_priority_data_fetch_uses_existing_private_repo_and_no_redirect(self):
+        value = {"schema_version":1, "updated":"2027-01-01", "priorities":[]}
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"type":"file","encoding":"base64",
+            "content":base64.b64encode(json.dumps(value).encode()).decode()}).encode()
+        opener = MagicMock()
+        opener.open.return_value = response
+        with patch.object(subject.urllib.request, "build_opener", return_value=opener):
+            self.assertEqual(subject.fetch_owner_priorities(spec(),"test-token"), value)
+            request = opener.open.call_args.args[0]
+            self.assertEqual(request.full_url, "https://api.github.com/repos/owner/fixture/contents/owner-priorities.json")
+            opener.open.side_effect = urllib.error.HTTPError(request.full_url, 404, "not found", {}, None)
+            self.assertIsNone(subject.fetch_owner_priorities(spec(),"test-token"))
+            opener.open.side_effect = urllib.error.HTTPError(request.full_url, 403, "private details", {}, None)
+            with self.assertRaisesRegex(subject.PortfolioError, "Owner priority data unavailable"):
+                subject.fetch_owner_priorities(spec(),"test-token")
+
+    def priority_fixture(self):
+        return {"schema_version":1,"updated":"2027-01-01","priorities":[
+            {"repository":"owner/fixture","title":"Chosen & <test>","done":"Verified <script>","next":"One small step"}]}
+
+    def test_priority_order_escaping_and_safe_destination(self):
+        d=dataset()
+        d["repositories"].append(dict(d["repositories"][0],name="second",full_name="owner/second",url="https://github.com/owner/second"))
+        value=self.priority_fixture()
+        value["priorities"].insert(0,{"repository":"owner/second","title":"First selected","done":"Done","next":"Next"})
+        section=subject.owner_priority_section(value,d)
+        self.assertLess(section.index("First selected"),section.index("Chosen"))
+        self.assertIn("atlas.html#second",section)
+        self.assertIn("Chosen &amp; &lt;test&gt;",section)
+        self.assertIn("Verified &lt;script&gt;",section)
+        self.assertNotIn("<script>",section)
+        self.assertIn("not ranked by activity",section)
+        self.assertIn("href='#second'",subject.owner_priority_section(value,d,atlas=True))
+        for bad in (dict(value,updated="tomorrow"),dict(value,priorities=value["priorities"]*3),
+                    dict(value,priorities=[dict(value["priorities"][0],repository="other/secret")]),
+                    dict(value,priorities=[value["priorities"][0]]*2),
+                    dict(value,priorities=[dict(value["priorities"][0],title="<x>"*121)])):
+            with self.assertRaises(subject.PortfolioError):
+                subject.owner_priority_section(bad,d)
+
+    def test_priority_insertion_leaves_existing_search_and_snapshot_and_labels_activity(self):
+        section=subject.owner_priority_section(self.priority_fixture(),dataset())
+        overview="<main id='content'><h2>Do Next</h2><p>Other information</p></main>"
+        result=subject.add_owner_priorities(overview,section)
+        self.assertIn("Recent repository activity",result)
+        self.assertLess(result.index("Your chosen priorities"),result.index("Recent repository activity"))
+        atlas='<div id="overview"><section class="energy-panel"></section><input id="q"><script>const snapshot=fixture;</script></div>'
+        result=subject.add_owner_priorities(atlas,section,atlas=True)
+        self.assertIn("id=\"q\"",result)
+        self.assertIn("const snapshot=fixture;",result)
+        self.assertIn("#overview .energy-panel",result)
+        self.assertLess(result.index("Your chosen priorities"),result.index("energy-panel"))
+        with self.assertRaises(subject.PortfolioError):
+            subject.add_owner_priorities("unrelated",section)
+
+    def test_priority_build_private_only_and_snapshot_unchanged(self):
+        d=dataset()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            public=root/"public";private=root/"private-build"
+            public.mkdir();private.mkdir()
+            (public/"index.html").write_text("unchanged public")
+            datafile=root/"completion.json";datafile.write_text(json.dumps(d))
+            for filename in subject.PRIVATE_NAV:
+                (private/filename).write_text("<nav class='site-nav' aria-label='Owner dashboard'></nav><main id='content'><h2>Do Next</h2></main>")
+            def render_fixture(renderer,output,directory):
+                output.write_text('<div id="overview"><section class="energy-panel"></section></div>\nconst snapshot='+json.dumps(d)+';\n')
+            with patch.object(subject,"PUBLIC_DIR",public),patch.object(subject,"PRIVATE_DIR",private),patch.object(subject,"INTERNAL_FILE",datafile),patch.object(subject,"fetch_pinned_source",return_value=SOURCE),patch.object(subject,"fetch_owner_priorities",return_value=self.priority_fixture()),patch.object(subject,"run_private_renderer",side_effect=render_fixture):
+                self.assertTrue(subject.build(json.dumps(spec()),"test-token"))
+            self.assertEqual((public/"index.html").read_text(),"unchanged public")
+            self.assertFalse((public/"atlas.html").exists())
+            self.assertIn("Your chosen priorities",(private/"index.html").read_text())
+            self.assertIn("Your chosen priorities",(private/"atlas.html").read_text())
+            self.assertNotIn("Your chosen priorities",(private/"projects.html").read_text())
+            subject.verify_output(private/"atlas.html",d)
 
     def test_workflow_preflight_and_postcheck_and_public_upload(self):
         workflow=(SCRIPTS.parent/".github/workflows/status.yml").read_text()
